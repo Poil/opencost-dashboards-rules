@@ -1,0 +1,82 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: opencost-recording-rules
+  labels:
+    release: {{ .Release.Name }}
+    app: prometheus-operator
+    app.kubernetes.io/part-of: kube-prometheus-stack
+    app.kubernetes.io/managed-by: Helm
+    evaluate-in-thanos-ruler: "true"
+spec:
+  groups:
+  - name: opencost-app-cost.rules
+    # We can evaluate this every 15m or 1h to save resources, as costs don't
+    # fluctuate second-by-second like CPU usage does.
+    interval: 15m
+    rules:
+    # -------------------------------------------------------------------------
+    # 1. RAM COST BY APP
+    # -------------------------------------------------------------------------
+    - record: app:opencost_ram_cost:sum
+      expr: |
+        sum by (cluster, namespace, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (
+          (
+            sum by (cluster, namespace, pod, instance) (container_memory_allocation_bytes)
+            * on(cluster, instance) group_left()
+            (avg by (cluster, instance) (node_ram_hourly_cost) / 1024 / 1024 / 1024)
+          )
+          * on(cluster, namespace, pod) group_left(label_app_kubernetes_io_name, label_app_kubernetes_io_instance)
+          max by (cluster, namespace, pod, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (kube_pod_labels)
+        )
+
+    # -------------------------------------------------------------------------
+    # 2. CPU HOURLY COST BY APP
+    # -------------------------------------------------------------------------
+    - record: app:opencost_cpu_cost:sum
+      expr: |
+        sum by (cluster, namespace, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (
+          (
+            sum by (cluster, namespace, pod, instance) (container_cpu_allocation)
+            * on(cluster, instance) group_left()
+            avg by (cluster, instance) (node_cpu_hourly_cost)
+          )
+          * on(cluster, namespace, pod) group_left(label_app_kubernetes_io_name, label_app_kubernetes_io_instance)
+          max by (cluster, namespace, pod, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (kube_pod_labels)
+        )
+
+    # -------------------------------------------------------------------------
+    # 3. PVC (STORAGE) HOURLY COST BY APP
+    # -------------------------------------------------------------------------
+    - record: app:opencost_pvc_cost:sum
+      expr: |
+        sum by (cluster, namespace, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (
+          (
+            sum by (cluster, namespace, persistentvolumeclaim) (
+              (
+                sum by (cluster, persistentvolume) (kube_persistentvolume_capacity_bytes / 1024 / 1024 / 1024)
+                * sum by (cluster, persistentvolume) (pv_hourly_cost)
+              )
+              * on(cluster, persistentvolume) group_left(persistentvolumeclaim, namespace)
+              max by (cluster, persistentvolume, persistentvolumeclaim, namespace) (
+                label_replace(kube_persistentvolumeclaim_info, "persistentvolume", "$1", "volumename", "(.*)")
+              )
+            )
+          )
+          * on(cluster, namespace, persistentvolumeclaim) group_left(label_app_kubernetes_io_name, label_app_kubernetes_io_instance)
+          max by (cluster, namespace, persistentvolumeclaim, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (kube_persistentvolumeclaim_labels)
+        )
+    # -------------------------------------------------------------------------
+    # 4. GPU HOURLY COST BY APP
+    # -------------------------------------------------------------------------
+    - record: app:opencost_gpu_cost:sum
+      expr: |
+        sum by (cluster, namespace, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (
+          (
+            sum by (cluster, namespace, pod, instance) (container_gpu_allocation)
+            * on(cluster, instance) group_left()
+            avg by (cluster, instance) (node_gpu_hourly_cost)
+          )
+          * on(cluster, namespace, pod) group_left(label_app_kubernetes_io_name, label_app_kubernetes_io_instance)
+          max by (cluster, namespace, pod, label_app_kubernetes_io_name, label_app_kubernetes_io_instance) (kube_pod_labels)
+        )
